@@ -1,0 +1,1044 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Marshal United Mud Booking</title>
+<meta name="description" content="Turf booking manager for Vellur Marshal United Ground — slot booking, payments and staff roles.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='20' fill='%2316a34a'/%3E%3Ctext x='50' y='66' font-size='55' text-anchor='middle' fill='white'%3E%E2%9A%BD%3C/text%3E%3C/svg%3E">
+<script src="https://cdn.tailwindcss.com"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<script src="https://unpkg.com/lucide@latest/dist/umd/lucide.js"></script>
+
+<!-- Firebase (free Spark plan): Auth + Firestore -->
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
+
+<style>
+  :root{ --brand:#16a34a; --brand-dark:#0f7a37; }
+  *{ font-family: 'Inter', sans-serif; }
+  body{ background:#f3f4f6; }
+  ::-webkit-scrollbar{ height:6px; width:6px; }
+  ::-webkit-scrollbar-thumb{ background:#d1d5db; border-radius:4px; }
+  .turf-hero{
+    background:
+      repeating-linear-gradient(90deg, rgba(255,255,255,0.06) 0 40px, rgba(0,0,0,0.04) 40px 80px),
+      linear-gradient(180deg,#22c55e 0%,#15803d 60%,#0f5c2a 100%);
+  }
+  .snap-x-row{ scroll-snap-type:x mandatory; }
+  .snap-item{ scroll-snap-align:start; }
+  .modal-backdrop{ background:rgba(15,23,42,0.5); }
+</style>
+</head>
+<body class="min-h-screen text-slate-800">
+<div id="toastHost" class="fixed top-3 left-1/2 -translate-x-1/2 z-[200] flex flex-col gap-2 items-center"></div>
+<div id="app" class="max-w-md mx-auto min-h-screen bg-gray-100 pb-24 relative"></div>
+
+<script>
+/* =========================================================================
+   STEP 1 — PASTE YOUR FIREBASE CONFIG BELOW
+   Get this from: Firebase Console → Project Settings → General →
+   "Your apps" → Web app → SDK setup and configuration → Config.
+   ========================================================================= */
+const firebaseConfig = {
+  apiKey: "AIzaSyAA6FkcHzrsGmj9tsmlFWswGvtw-VfR_aU",
+  authDomain: "marshal-united.firebaseapp.com",
+  projectId: "marshal-united",
+  storageBucket: "marshal-united.firebasestorage.app",
+  messagingSenderId: "753916173744",
+  appId: "1:753916173744:web:3f56d236df37076b758a75"
+};
+/* ========================================================================= */
+
+firebase.initializeApp(firebaseConfig);
+const fbAuth = firebase.auth();
+const db = firebase.firestore();
+
+function toEmail(username){
+  return username.trim().toLowerCase().replace(/[^a-z0-9._-]/g,'') + '@marshalunited.local';
+}
+</script>
+
+<script type="module">
+// ---------- Utilities ----------
+const $ = (sel, el=document) => el.querySelector(sel);
+const $$ = (sel, el=document) => [...el.querySelectorAll(sel)];
+function esc(s){ return String(s??'').replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function uid(){ return Math.random().toString(36).slice(2,10) + Date.now().toString(36); }
+function todayISO(){ const d=new Date(); return d.toISOString().slice(0,10); }
+function fmtDateLabel(iso){
+  const d = new Date(iso+'T00:00:00');
+  return d.toLocaleDateString('en-IN',{weekday:'short', day:'2-digit', month:'short'});
+}
+function fmtMoney(n){ n = Number(n)||0; return '₹' + n.toLocaleString('en-IN'); }
+function minsOf(hhmm){ const [h,m]=hhmm.split(':').map(Number); return h*60+(m||0); }
+function to12h(hhmm){
+  let [h,m] = hhmm.split(':').map(Number);
+  const ap = h>=12 ? 'PM':'AM';
+  let hh = h%12; if(hh===0) hh=12;
+  return m ? `${hh}:${String(m).padStart(2,'0')} ${ap}` : `${hh} ${ap}`;
+}
+function normalizePhone(raw){
+  let digits = String(raw||'').replace(/\D/g,'');
+  if(digits.length>10) digits = digits.slice(-10);
+  return digits;
+}
+function toast(msg, kind='info'){
+  const host = $('#toastHost');
+  const el = document.createElement('div');
+  const colors = {info:'bg-slate-800', success:'bg-emerald-600', error:'bg-red-600'};
+  el.className = `${colors[kind]||colors.info} text-white text-sm px-4 py-2 rounded-xl shadow-lg transition-opacity duration-300`;
+  el.textContent = msg;
+  host.appendChild(el);
+  setTimeout(()=>{ el.style.opacity='0'; setTimeout(()=>el.remove(), 300); }, 2600);
+}
+function downloadFile(filename, content, mime='text/csv'){
+  const blob = new Blob([content], {type: mime});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url; a.download = filename;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url), 2000);
+}
+
+// ---------- State ----------
+const state = {
+  bootstrapped: null, // null=unknown, true/false
+  session: null, // {uid, username, name, role}
+  settings: null,
+  users: [],
+  bookings: [],
+  payments: [],
+  selectedDate: todayISO(),
+  route: 'home',
+  demoMode: false,
+  demoBookings: [],
+  demoPayments: [],
+  demoSeed: 9001,
+};
+
+const DEFAULT_SETTINGS = {
+  groundName: 'Vellur Marshal United Ground',
+  location: 'Vellur',
+  ratePerHour: 700,
+  defaultInchargeCut: 100,
+  matchAmount: 700,
+  tournamentAmount: 2500,
+  boxTypes: ['Mud Ground'],
+  slots: [
+    {id:'s1', label:'7 - 8', start:'07:00', end:'08:00'},
+    {id:'s2', label:'8 - 9', start:'08:00', end:'09:00'},
+    {id:'s3', label:'9 - 10', start:'09:00', end:'10:00'},
+    {id:'s4', label:'10 - 11', start:'10:00', end:'11:00'},
+    {id:'s5', label:'11 - 12', start:'11:00', end:'12:00'},
+    {id:'s6', label:'12 - 1', start:'12:00', end:'13:00'},
+    {id:'s7', label:'1 - 2', start:'13:00', end:'14:00'},
+    {id:'s8', label:'2 - 3', start:'14:00', end:'15:00'},
+    {id:'s9', label:'3 - 4', start:'15:00', end:'16:00'},
+    {id:'s10', label:'4 - 5', start:'16:00', end:'17:00'},
+    {id:'s11', label:'5 - 6', start:'17:00', end:'18:00'},
+    {id:'s12', label:'6 - 7', start:'18:00', end:'19:00'},
+    {id:'s13', label:'7 - 8 PM', start:'19:00', end:'20:00'},
+    {id:'s14', label:'8 - 9 PM', start:'20:00', end:'21:00'},
+    {id:'s15', label:'9 - 10 PM', start:'21:00', end:'22:00'},
+  ],
+  bookingNumberSeed: 1001,
+};
+
+function setRoute(route){
+  state.route = route;
+  location.hash = route;
+  render();
+}
+window.addEventListener('hashchange', ()=>{
+  const r = location.hash.replace('#','') || 'home';
+  state.route = r;
+  render();
+});
+
+// ---------- Demo mode (Admin only; nothing in here touches real data) ----------
+function demoSave(){
+  try{ localStorage.setItem('mu_demo_data', JSON.stringify({bookings: state.demoBookings, payments: state.demoPayments, seed: state.demoSeed})); }catch(e){}
+}
+function demoLoad(){
+  try{
+    const raw = localStorage.getItem('mu_demo_data');
+    if(raw){ const d = JSON.parse(raw); state.demoBookings = d.bookings||[]; state.demoPayments = d.payments||[]; state.demoSeed = d.seed||9001; }
+    else { state.demoBookings=[]; state.demoPayments=[]; state.demoSeed=9001; }
+  }catch(e){ state.demoBookings=[]; state.demoPayments=[]; state.demoSeed=9001; }
+}
+function demoClear(){
+  state.demoBookings=[]; state.demoPayments=[]; state.demoSeed=9001;
+  demoSave(); render();
+  toast('Demo data cleared', 'success');
+}
+function toggleDemoMode(){
+  state.demoMode = !state.demoMode;
+  try{ localStorage.setItem('mu_demo_mode', state.demoMode ? '1':'0'); }catch(e){}
+  if(state.demoMode) demoLoad();
+  render();
+  toast(state.demoMode ? 'Demo mode ON — nothing here is saved to real data' : 'Demo mode OFF', state.demoMode?'info':'success');
+}
+function getBookings(){ return (state.session && state.session.role==='admin' && state.demoMode) ? state.demoBookings : state.bookings; }
+function getPayments(){ return (state.session && state.session.role==='admin' && state.demoMode) ? state.demoPayments : state.payments; }
+
+// ---------- Firestore subscriptions ----------
+let subsStarted = false;
+function startDataSubscriptions(){
+  if(subsStarted) return;
+  subsStarted = true;
+
+  db.doc('system/bootstrap').onSnapshot(snap=>{
+    state.bootstrapped = snap.exists;
+    render();
+  }, err=> console.error(err));
+
+  db.doc('settings/config').onSnapshot(snap=>{
+    state.settings = snap.exists ? snap.data() : null;
+    render();
+  }, err=> console.error(err));
+
+  db.collection('users').onSnapshot(qs=>{
+    state.users = qs.docs.map(d=>({id:d.id, ...d.data()}));
+    render();
+  }, err=> console.error(err));
+
+  db.collection('bookings').orderBy('createdAt','desc').limit(500).onSnapshot(qs=>{
+    state.bookings = qs.docs.map(d=>({id:d.id, ...d.data()}));
+    render();
+  }, err=> console.error(err));
+}
+function startPrivateSubscriptions(){
+  db.collection('payments').orderBy('collectedAt','desc').limit(1000).onSnapshot(qs=>{
+    state.payments = qs.docs.map(d=>({id:d.id, ...d.data()}));
+    render();
+  }, err=> console.error(err));
+}
+
+async function ensureSettingsSeeded(){
+  try{
+    const snap = await db.doc('settings/config').get();
+    if(!snap.exists){ await db.doc('settings/config').set(DEFAULT_SETTINGS); }
+  }catch(e){ /* only admin can write; ignore for non-admins */ }
+}
+
+// ---------- Derived helpers ----------
+function settingsOrDefault(){ return state.settings || DEFAULT_SETTINGS; }
+function activeBookingsOn(dateISO){ return getBookings().filter(b=> b.date===dateISO && b.status!=='cancelled'); }
+function slotStatus(dateISO, slot){
+  const s0 = minsOf(slot.start), e0 = minsOf(slot.end);
+  return activeBookingsOn(dateISO).find(b=>{
+    const bs = minsOf(b.startTime), be = minsOf(b.endTime);
+    return bs < e0 && be > s0;
+  }) || null;
+}
+function paymentsFor(bookingId){ return getPayments().filter(p=>p.bookingId===bookingId); }
+function netToClub(b){ return Math.max(0, Number(b.subTotal||0) - Number(b.discount||0) - Number(b.inchargeCut||0)); }
+function dueFor(b){
+  const paid = paymentsFor(b.id).reduce((s,p)=>s+Number(p.amount||0),0);
+  return netToClub(b) - paid;
+}
+function userById(uid){ return state.users.find(x=>x.id===uid); }
+
+// ---------- Auth ----------
+async function doLogin(username, password){
+  try{
+    await fbAuth.signInWithEmailAndPassword(toEmail(username), password);
+    return true;
+  }catch(e){
+    toast('Login failed — check username and password', 'error');
+    return false;
+  }
+}
+async function createFirstAdmin(name, username, password){
+  try{
+    const cred = await fbAuth.createUserWithEmailAndPassword(toEmail(username), password);
+    await db.collection('users').doc(cred.user.uid).set({
+      name, username: username.trim().toLowerCase(), role:'admin', active:true, createdAt: new Date().toISOString(),
+    });
+    await db.doc('system/bootstrap').set({ done:true, at:new Date().toISOString() });
+    toast('Admin account created', 'success');
+  }catch(e){ toast('Could not create account: '+e.message, 'error'); }
+}
+async function createStaffUser(name, username, password, role){
+  const secondaryName = 'Secondary'+Date.now();
+  const secondary = firebase.initializeApp(firebaseConfig, secondaryName);
+  try{
+    const cred = await secondary.auth().createUserWithEmailAndPassword(toEmail(username), password);
+    const newUid = cred.user.uid;
+    // IMPORTANT: use the SECONDARY app's own Firestore handle here, so this
+    // write is authenticated as the brand-new user (not the admin) — that's
+    // what the security rules require for a self-create.
+    const secondaryDb = secondary.firestore();
+    await secondaryDb.collection('users').doc(newUid).set({
+      name, username: username.trim().toLowerCase(), role:'pending', active:false, createdAt: new Date().toISOString(),
+    });
+    await secondary.auth().signOut();
+    // Back to the PRIMARY db/auth (the admin's own session) to promote the role.
+    await db.collection('users').doc(newUid).update({ role, active:true });
+    toast('Staff account created', 'success');
+  }catch(e){
+    toast('Could not create account: '+e.message, 'error');
+  }finally{
+    try{ await secondary.delete(); }catch(e){}
+  }
+}
+function logout(){
+  state.demoMode = false;
+  try{ localStorage.setItem('mu_demo_mode','0'); }catch(e){}
+  fbAuth.signOut();
+  setRoute('home');
+}
+
+// ---------- Booking number ----------
+async function nextBookingNumber(){
+  const ref = db.doc('settings/config');
+  const snap = await ref.get();
+  const cur = (snap.exists && snap.data().bookingNumberSeed) || 1001;
+  try{ await ref.update({ bookingNumberSeed: cur+1 }); }catch(e){}
+  return cur;
+}
+
+// ---------- Render shell ----------
+function render(){
+  const root = $('#app');
+  if(state.bootstrapped === null){ root.innerHTML = loadingScreen(); afterRender(); return; }
+  if(state.bootstrapped === false){ root.innerHTML = setupScreen(); afterRender(); return; }
+  if(!state.session){ root.innerHTML = publicShell(); afterRender(); return; }
+  root.innerHTML = appShell();
+  afterRender();
+}
+function afterRender(){
+  try{ lucide.createIcons(); }catch(e){}
+  wireGlobalEvents();
+}
+function loadingScreen(){
+  return `<div class="p-6 min-h-screen flex items-center justify-center text-center">
+    <div><i data-lucide="loader" class="w-8 h-8 mx-auto text-emerald-500 animate-spin mb-3"></i><p class="text-sm text-slate-500">Loading…</p></div>
+  </div>`;
+}
+
+// ---------- Public (logged-out) shell ----------
+function publicShell(){
+  const s = settingsOrDefault();
+  return `
+  <div class="turf-hero relative pt-10 pb-16 px-4 text-white">
+    <h1 class="text-xl font-extrabold tracking-tight">${esc(s.groundName)}</h1>
+    <p class="text-white/80 text-sm flex items-center gap-1 mt-1"><i data-lucide="map-pin" class="w-4 h-4"></i>${esc(s.location)}</p>
+    <div class="mt-4 inline-flex items-center gap-2 bg-white/15 backdrop-blur px-3 py-1.5 rounded-full text-sm">
+      <i data-lucide="indian-rupee" class="w-4 h-4"></i> ${fmtMoney(s.ratePerHour)}/hr · Full Pitch
+    </div>
+  </div>
+  <div class="-mt-8 px-4">
+    <div class="bg-white rounded-2xl shadow-lg p-4">
+      <h2 class="font-bold text-lg mb-1">Check Availability</h2>
+      <p class="text-sm text-slate-500 mb-3">See open slots below. Staff can log in to book, collect payment and manage the ground.</p>
+      ${dateStrip()}
+      ${slotGridReadOnly()}
+    </div>
+    <button id="btnStaffLogin" class="w-full mt-4 bg-emerald-600 text-white font-semibold py-3 rounded-xl shadow flex items-center justify-center gap-2">
+      <i data-lucide="log-in" class="w-4 h-4"></i> Staff Login
+    </button>
+  </div>
+  ${loginModal()}
+  `;
+}
+function dateStrip(){
+  const days = [...Array(7)].map((_,i)=>{ const d = new Date(); d.setDate(d.getDate()+i); return d.toISOString().slice(0,10); });
+  return `<div class="flex gap-2 overflow-x-auto snap-x-row pb-2 mb-2">
+    ${days.map(iso=>`
+      <button data-date="${iso}" class="dateBtn snap-item shrink-0 w-16 py-2 rounded-xl border text-xs font-semibold flex flex-col items-center
+        ${iso===state.selectedDate ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-gray-50 text-slate-600 border-gray-200'}">
+        <span>${fmtDateLabel(iso).split(' ')[0]}</span>
+        <span class="text-sm">${new Date(iso+'T00:00:00').getDate()}</span>
+      </button>`).join('')}
+  </div>`;
+}
+function slotGridReadOnly(){
+  const s = settingsOrDefault();
+  return `<div class="grid grid-cols-3 gap-2">
+    ${s.slots.map(slot=>{
+      const booked = slotStatus(state.selectedDate, slot);
+      return `<div class="rounded-lg py-2 text-center text-xs font-semibold ${booked ? 'bg-emerald-100 text-emerald-700 border border-emerald-300' : 'bg-gray-100 text-slate-500 border border-gray-200'}">${esc(slot.label)}</div>`;
+    }).join('')}
+  </div>`;
+}
+function loginModal(){
+  return `<div id="loginModal" class="hidden fixed inset-0 z-50 modal-backdrop flex items-end sm:items-center justify-center">
+    <div class="bg-white w-full max-w-md rounded-t-2xl sm:rounded-2xl p-5">
+      <div class="flex justify-between items-center mb-4">
+        <h3 class="font-bold text-lg">Staff Login</h3>
+        <button data-close-modal="loginModal"><i data-lucide="x" class="w-5 h-5"></i></button>
+      </div>
+      <form id="loginForm" class="space-y-3">
+        <div><label class="text-xs font-semibold text-slate-500">Username</label>
+          <input name="username" required class="w-full border rounded-lg px-3 py-2 mt-1" autocomplete="username"></div>
+        <div><label class="text-xs font-semibold text-slate-500">Password</label>
+          <input name="password" type="password" required class="w-full border rounded-lg px-3 py-2 mt-1" autocomplete="current-password"></div>
+        <button class="w-full bg-emerald-600 text-white font-semibold py-2.5 rounded-lg mt-2">Login</button>
+      </form>
+    </div>
+  </div>`;
+}
+function setupScreen(){
+  return `<div class="min-h-screen flex items-center justify-center p-6">
+    <div class="bg-white rounded-2xl shadow-lg p-6 w-full max-w-sm">
+      <i data-lucide="shield-check" class="w-10 h-10 text-emerald-600 mb-2"></i>
+      <h2 class="font-bold text-xl mb-1">Set up Admin Account</h2>
+      <p class="text-sm text-slate-500 mb-4">This site has no staff accounts yet. Create the first Admin login to get started.</p>
+      <form id="setupForm" class="space-y-3">
+        <div><label class="text-xs font-semibold text-slate-500">Your Name</label><input name="name" required class="w-full border rounded-lg px-3 py-2 mt-1"></div>
+        <div><label class="text-xs font-semibold text-slate-500">Username</label><input name="username" required class="w-full border rounded-lg px-3 py-2 mt-1"></div>
+        <div><label class="text-xs font-semibold text-slate-500">Password</label><input name="password" type="password" required minlength="6" class="w-full border rounded-lg px-3 py-2 mt-1"></div>
+        <button class="w-full bg-emerald-600 text-white font-semibold py-2.5 rounded-lg mt-2">Create Admin Account</button>
+      </form>
+    </div>
+  </div>`;
+}
+
+// ---------- Logged-in app shell ----------
+function appShell(){
+  const role = state.session.role;
+  const tabs = {
+    admin: [['dashboard','layout-dashboard','Dashboard'],['bookings','calendar','Bookings'],['settings','sliders-horizontal','Settings'],['roles','users','Roles']],
+    incharge: [['bookings','calendar','Bookings'],['earnings','wallet','My Earnings']],
+    treasurer: [['funds','banknote','Funds']],
+  }[role] || [];
+  if(!tabs.find(t=>t[0]===state.route)) state.route = tabs[0]?.[0] || 'bookings';
+
+  return `
+  <div class="turf-hero px-4 pt-6 pb-8 text-white">
+    <div class="flex justify-between items-start">
+      <div>
+        <p class="text-xs text-white/70">Logged in as</p>
+        <p class="font-bold">${esc(state.session.name)} <span class="text-xs font-normal bg-white/20 px-2 py-0.5 rounded-full ml-1 capitalize">${esc(role)}</span></p>
+      </div>
+      <button id="btnLogout" class="bg-white/15 rounded-full p-2"><i data-lucide="log-out" class="w-4 h-4"></i></button>
+    </div>
+    ${role==='admin' ? `
+    <div class="flex items-center justify-between bg-white/10 rounded-xl px-3 py-2 mt-3">
+      <span class="text-xs font-semibold flex items-center gap-1"><i data-lucide="flask-conical" class="w-4 h-4"></i> Demo Mode</span>
+      <div class="flex items-center gap-2">
+        ${state.demoMode ? `<button id="btnClearDemo" class="text-[10px] bg-white/20 px-2 py-1 rounded-full">Clear Demo Data</button>` : ''}
+        <button id="btnToggleDemo" class="w-11 h-6 rounded-full relative ${state.demoMode?'bg-amber-400':'bg-white/20'}">
+          <span class="absolute top-0.5 ${state.demoMode?'right-0.5':'left-0.5'} w-5 h-5 bg-white rounded-full transition-all"></span>
+        </button>
+      </div>
+    </div>` : ''}
+  </div>
+  <div class="px-4 -mt-4">
+    <div class="bg-white rounded-2xl shadow-lg p-4 min-h-[60vh]">
+      ${state.demoMode ? `<div class="mb-3 bg-amber-50 border border-amber-300 text-amber-700 text-xs font-semibold rounded-lg px-3 py-2 flex items-center gap-2"><i data-lucide="flask-conical" class="w-4 h-4"></i> Demo Mode — nothing you do here is saved to real data.</div>` : ''}
+      ${renderRoute(role)}
+    </div>
+  </div>
+  <div class="fixed bottom-0 left-0 right-0 max-w-md mx-auto bg-white border-t flex justify-around py-2 shadow-[0_-2px_8px_rgba(0,0,0,0.06)]">
+    ${tabs.map(([r,icon,label])=>`
+      <button data-nav="${r}" class="flex flex-col items-center gap-0.5 px-3 py-1 rounded-lg ${state.route===r?'text-emerald-600':'text-slate-400'}">
+        <i data-lucide="${icon}" class="w-5 h-5"></i><span class="text-[10px] font-semibold">${label}</span>
+      </button>`).join('')}
+  </div>
+  ${bookingModal()}${paymentModal()}${extendModal()}${receiptModal()}${userModal()}
+  `;
+}
+function renderRoute(role){
+  switch(state.route){
+    case 'dashboard': return role==='admin' ? dashboardView() : accessDenied();
+    case 'bookings': return bookingsView(role);
+    case 'settings': return role==='admin' ? settingsView() : accessDenied();
+    case 'roles': return role==='admin' ? rolesView() : accessDenied();
+    case 'earnings': return earningsView();
+    case 'funds': return fundsView();
+    default: return bookingsView(role);
+  }
+}
+function accessDenied(){ return `<p class="text-center text-slate-400 py-10">You don't have access to this section.</p>`; }
+
+// ---------- Dashboard ----------
+function dashboardView(){
+  const total = getBookings().filter(b=>b.status!=='cancelled');
+  const todays = total.filter(b=>b.date===todayISO());
+  const grossSum = total.reduce((a,b)=>a+Number(b.subTotal||0),0);
+  const netSum = total.reduce((a,b)=>a+netToClub(b),0);
+  const paidSum = getPayments().reduce((a,p)=>a+Number(p.amount||0),0);
+  const dueSum = netSum - paidSum;
+  const inchargeTotals = {};
+  total.forEach(b=>{
+    const key = b.inchargeUid || 'unassigned';
+    inchargeTotals[key] = inchargeTotals[key] || {name:b.inchargeName||'Unassigned', bookings:0, earned:0};
+    inchargeTotals[key].bookings++; inchargeTotals[key].earned += Number(b.inchargeCut||0);
+  });
+  return `
+  <h2 class="font-bold text-lg mb-3">Dashboard</h2>
+  <div class="grid grid-cols-2 gap-3 mb-4">
+    ${statCard('calendar-check','Today',todays.length+' bookings')}
+    ${statCard('layers','All time', total.length+' bookings')}
+    ${statCard('indian-rupee','Gross total', fmtMoney(grossSum))}
+    ${statCard('wallet','Due to club', fmtMoney(dueSum), dueSum>0?'text-amber-600':'text-emerald-600')}
+  </div>
+  <h3 class="font-semibold text-sm mb-2">Earnings per Incharge</h3>
+  <div class="space-y-2 mb-4">
+    ${Object.values(inchargeTotals).length ? Object.values(inchargeTotals).map(t=>`
+      <div class="flex justify-between items-center bg-gray-50 rounded-lg px-3 py-2 text-sm">
+        <span class="font-medium">${esc(t.name)} <span class="text-slate-400 text-xs">(${t.bookings})</span></span>
+        <span class="font-bold text-emerald-700">${fmtMoney(t.earned)}</span>
+      </div>`).join('') : `<p class="text-sm text-slate-400">No bookings yet.</p>`}
+  </div>
+  <button id="btnExportCsv" class="w-full bg-slate-800 text-white font-semibold py-2.5 rounded-lg flex items-center justify-center gap-2">
+    <i data-lucide="download" class="w-4 h-4"></i> Download CSV
+  </button>
+  `;
+}
+function statCard(icon,label,value,colorClass=''){
+  return `<div class="bg-gray-50 rounded-xl p-3">
+    <i data-lucide="${icon}" class="w-4 h-4 text-emerald-600 mb-1"></i>
+    <p class="text-[11px] text-slate-500">${label}</p>
+    <p class="font-bold ${colorClass}">${value}</p>
+  </div>`;
+}
+
+// ---------- Bookings view ----------
+function bookingsView(role){
+  const dayBookings = getBookings().filter(b=>b.date===state.selectedDate).sort((a,b)=>minsOf(a.startTime)-minsOf(b.startTime));
+  return `
+  <div class="flex items-center justify-between mb-3">
+    <h2 class="font-bold text-lg">Bookings</h2>
+    <button id="btnNewBooking" class="bg-emerald-600 text-white text-sm font-semibold px-3 py-1.5 rounded-lg flex items-center gap-1"><i data-lucide="plus" class="w-4 h-4"></i> New</button>
+  </div>
+  ${dateStrip()}
+  <div class="flex items-center gap-2 text-xs text-slate-500 mb-2 mt-3">
+    <span class="w-3 h-3 rounded bg-emerald-500 inline-block"></span> Booked
+    <span class="w-3 h-3 rounded bg-gray-200 inline-block ml-3"></span> Available
+  </div>
+  <div class="grid grid-cols-3 gap-2 mb-5">
+    ${settingsOrDefault().slots.map(slot=>{
+      const b = slotStatus(state.selectedDate, slot);
+      return `<button data-slot-click="${slot.id}" data-booking-id="${b?b.id:''}" class="rounded-lg py-2 text-center text-xs font-semibold border ${b ? 'bg-emerald-500 text-white border-emerald-600' : 'bg-gray-100 text-slate-500 border-gray-200'}">
+        ${esc(slot.label)}${b?`<br><span class="text-[10px] font-normal">#${b.bookingNumber}</span>`:''}
+      </button>`;
+    }).join('')}
+  </div>
+  <h3 class="font-semibold text-sm mb-2">Bookings on ${fmtDateLabel(state.selectedDate)}</h3>
+  <div class="space-y-2">
+    ${dayBookings.length ? dayBookings.map(b=>bookingRow(b)).join('') : `<p class="text-sm text-slate-400 py-4 text-center">No bookings for this day.</p>`}
+  </div>
+  `;
+}
+function statusBadge(b){
+  const map = {confirmed:'bg-blue-100 text-blue-700', started:'bg-amber-100 text-amber-700', completed:'bg-emerald-100 text-emerald-700', cancelled:'bg-red-100 text-red-700'};
+  const label = {confirmed:'Confirmed', started:'Started', completed:'Completed', cancelled:'Cancelled'}[b.status]||b.status;
+  return `<span class="text-[10px] font-bold px-2 py-0.5 rounded-full ${map[b.status]||'bg-gray-100 text-gray-600'}">${label}</span>`;
+}
+function bookingRow(b){
+  const due = dueFor(b);
+  return `<div data-open-booking="${b.id}" class="border rounded-xl p-3 flex justify-between items-center cursor-pointer hover:border-emerald-400">
+    <div>
+      <p class="font-semibold text-sm">#${b.bookingNumber} · ${esc(b.name)}</p>
+      <p class="text-xs text-slate-500">${to12h(b.startTime)} - ${to12h(b.endTime)} · ${esc(b.boxType||'')} · ${esc(b.bookingType||'Match')}</p>
+      <div class="mt-1 flex gap-1 items-center">${statusBadge(b)} ${b.gameStarted?'<span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-100 text-purple-700">Game Started</span>':''}</div>
+    </div>
+    <div class="text-right">
+      <p class="text-sm font-bold ${due>0?'text-amber-600':'text-emerald-600'}">${due>0?fmtMoney(due)+' due':'Paid'}</p>
+      <p class="text-[10px] ${b.inchargeName?'text-slate-400':'text-amber-500 italic'}">${b.inchargeName? esc(b.inchargeName) : 'Unassigned'}</p>
+    </div>
+  </div>`;
+}
+
+// ---------- Modals ----------
+function bookingModal(){
+  const s = settingsOrDefault();
+  return `<div id="bookingModal" class="hidden fixed inset-0 z-50 modal-backdrop flex items-end sm:items-center justify-center">
+    <div class="bg-white w-full max-w-md rounded-t-2xl sm:rounded-2xl p-5 max-h-[90vh] overflow-y-auto">
+      <div class="flex justify-between items-center mb-3"><h3 class="font-bold text-lg">New Booking</h3><button data-close-modal="bookingModal"><i data-lucide="x" class="w-5 h-5"></i></button></div>
+      <form id="newBookingForm" class="space-y-3">
+        <div class="grid grid-cols-2 gap-2">
+          <div><label class="text-xs font-semibold text-slate-500">Customer Name</label><input id="newBookingName" name="name" required class="w-full border rounded-lg px-3 py-2 mt-1"></div>
+          <div><label class="text-xs font-semibold text-slate-500">Phone</label><input id="newBookingPhone" name="phone" required class="w-full border rounded-lg px-3 py-2 mt-1"></div>
+        </div>
+        <p id="customerHint" class="hidden text-xs text-emerald-600 -mt-1 cursor-pointer"></p>
+        <div class="grid grid-cols-2 gap-2">
+          <div><label class="text-xs font-semibold text-slate-500">Type</label>
+            <select id="newBookingType" name="bookingType" class="w-full border rounded-lg px-3 py-2 mt-1">
+              <option value="Match">Match</option>
+              <option value="Tournament">Tournament</option>
+            </select></div>
+          <div><label class="text-xs font-semibold text-slate-500">Box</label><select name="boxType" class="w-full border rounded-lg px-3 py-2 mt-1">${s.boxTypes.map(bt=>`<option>${esc(bt)}</option>`).join('')}</select></div>
+        </div>
+        <div class="grid grid-cols-2 gap-2">
+          <div><label class="text-xs font-semibold text-slate-500">Date</label><input name="date" type="date" required value="${state.selectedDate}" class="w-full border rounded-lg px-3 py-2 mt-1"></div>
+          <div><label class="text-xs font-semibold text-slate-500">Start Time</label>
+            <select name="startTime" required class="w-full border rounded-lg px-3 py-2 mt-1">${s.slots.map(sl=>`<option value="${sl.start}">${esc(sl.label)}</option>`).join('')}</select></div>
+        </div>
+        <div><label class="text-xs font-semibold text-slate-500">Duration (hr)</label><input name="duration" type="number" min="1" step="0.5" value="1" class="w-full border rounded-lg px-3 py-2 mt-1"></div>
+        <div class="grid grid-cols-2 gap-2">
+          <div><label class="text-xs font-semibold text-slate-500">Sub Total (₹)</label><input id="newBookingSubTotal" name="subTotal" type="number" value="${s.matchAmount}" required class="w-full border rounded-lg px-3 py-2 mt-1"></div>
+          <div><label class="text-xs font-semibold text-slate-500">Discount (₹)</label><input name="discount" type="number" value="0" class="w-full border rounded-lg px-3 py-2 mt-1"></div>
+        </div>
+        <div class="grid grid-cols-2 gap-2">
+          <div><label class="text-xs font-semibold text-slate-500">Incharge Cut (₹)</label><input name="inchargeCut" type="number" value="${s.defaultInchargeCut}" class="w-full border rounded-lg px-3 py-2 mt-1"></div>
+          <div><label class="text-xs font-semibold text-slate-500">Advance Paid (₹)</label><input name="advancePaid" type="number" value="0" class="w-full border rounded-lg px-3 py-2 mt-1"></div>
+        </div>
+        <div><label class="text-xs font-semibold text-slate-500">Ground Incharge (optional — can assign later)</label>
+          <select name="inchargeUid" class="w-full border rounded-lg px-3 py-2 mt-1">
+            <option value="">— Not yet assigned —</option>
+            ${state.users.filter(u=>u.role!=='treasurer' && u.role!=='pending' && u.active!==false).map(u=>`<option value="${u.id}" ${state.session && state.session.role==='incharge' && state.session.uid===u.id?'selected':''}>${esc(u.name)}</option>`).join('')}
+          </select></div>
+        <button class="w-full bg-emerald-600 text-white font-semibold py-2.5 rounded-lg mt-2">Confirm Booking</button>
+      </form>
+    </div>
+  </div>`;
+}
+function paymentModal(){
+  return `<div id="paymentModal" class="hidden fixed inset-0 z-50 modal-backdrop flex items-end sm:items-center justify-center">
+    <div class="bg-white w-full max-w-md rounded-t-2xl sm:rounded-2xl p-5">
+      <div class="flex justify-between items-center mb-3"><h3 class="font-bold text-lg">Add Payment</h3><button data-close-modal="paymentModal"><i data-lucide="x" class="w-5 h-5"></i></button></div>
+      <form id="paymentForm" class="space-y-3">
+        <input type="hidden" name="bookingId">
+        <div><label class="text-xs font-semibold text-slate-500">Amount (₹)</label><input name="amount" type="number" required class="w-full border rounded-lg px-3 py-2 mt-1"></div>
+        <div><label class="text-xs font-semibold text-slate-500">Method</label>
+          <select name="method" class="w-full border rounded-lg px-3 py-2 mt-1"><option value="gpay">Gpay</option><option value="cash">In Hand / Cash</option></select></div>
+        <p class="text-xs text-slate-400">Collected by: <strong>${state.session?esc(state.session.name):''}</strong></p>
+        <button class="w-full bg-emerald-600 text-white font-semibold py-2.5 rounded-lg mt-2">Save Payment</button>
+      </form>
+    </div>
+  </div>`;
+}
+function extendModal(){
+  return `<div id="extendModal" class="hidden fixed inset-0 z-50 modal-backdrop flex items-end sm:items-center justify-center">
+    <div class="bg-white w-full max-w-md rounded-t-2xl sm:rounded-2xl p-5">
+      <div class="flex justify-between items-center mb-3"><h3 class="font-bold text-lg">Extend Booking</h3><button data-close-modal="extendModal"><i data-lucide="x" class="w-5 h-5"></i></button></div>
+      <form id="extendForm" class="space-y-3">
+        <input type="hidden" name="bookingId">
+        <div><label class="text-xs font-semibold text-slate-500">Extend by (hr)</label><input name="extraHours" type="number" min="0.5" step="0.5" value="1" class="w-full border rounded-lg px-3 py-2 mt-1"></div>
+        <div><label class="text-xs font-semibold text-slate-500">Extra Amount (₹)</label><input name="extraAmount" type="number" value="0" class="w-full border rounded-lg px-3 py-2 mt-1"></div>
+        <button class="w-full bg-emerald-600 text-white font-semibold py-2.5 rounded-lg mt-2">Confirm Extension</button>
+      </form>
+    </div>
+  </div>`;
+}
+function userModal(){
+  return `<div id="userModal" class="hidden fixed inset-0 z-50 modal-backdrop flex items-end sm:items-center justify-center">
+    <div class="bg-white w-full max-w-md rounded-t-2xl sm:rounded-2xl p-5">
+      <div class="flex justify-between items-center mb-3"><h3 class="font-bold text-lg">Add Staff Account</h3><button data-close-modal="userModal"><i data-lucide="x" class="w-5 h-5"></i></button></div>
+      <form id="userForm" class="space-y-3">
+        <div><label class="text-xs font-semibold text-slate-500">Name</label><input name="name" required class="w-full border rounded-lg px-3 py-2 mt-1"></div>
+        <div><label class="text-xs font-semibold text-slate-500">Username</label><input name="username" required class="w-full border rounded-lg px-3 py-2 mt-1"></div>
+        <div><label class="text-xs font-semibold text-slate-500">Password</label><input name="password" type="password" required minlength="6" class="w-full border rounded-lg px-3 py-2 mt-1"></div>
+        <div><label class="text-xs font-semibold text-slate-500">Role</label>
+          <select name="role" class="w-full border rounded-lg px-3 py-2 mt-1">
+            <option value="incharge">Ground Incharge</option><option value="treasurer">Treasurer</option><option value="admin">Admin</option>
+          </select></div>
+        <button class="w-full bg-emerald-600 text-white font-semibold py-2.5 rounded-lg mt-2">Create Account</button>
+      </form>
+    </div>
+  </div>`;
+}
+function receiptModal(){
+  return `<div id="receiptModal" class="hidden fixed inset-0 z-50 modal-backdrop flex items-end sm:items-center justify-center">
+    <div class="bg-white w-full max-w-md rounded-t-2xl sm:rounded-2xl p-5 max-h-[90vh] overflow-y-auto">
+      <div class="flex justify-between items-center mb-3"><h3 class="font-bold text-lg">Booking #<span id="rcptBookingNo"></span></h3><button data-close-modal="receiptModal"><i data-lucide="x" class="w-5 h-5"></i></button></div>
+      <div id="receiptBody"></div>
+    </div>
+  </div>`;
+}
+function renderReceiptBody(b){
+  const s = settingsOrDefault();
+  const due = dueFor(b);
+  const pays = paymentsFor(b.id);
+  const net = netToClub(b);
+  const text = `📋 *Booking Details*
+━━━━━━━━━━━━━━━
+👤 Name : ${b.name}
+📱 Number : ${b.phone}
+📅 Date : ${fmtDateLabel(b.date)}
+⏰ Time : ${to12h(b.startTime)} to ${to12h(b.endTime)}
+⏱️ Duration : ${b.durationHours} hr
+🟩 Box : ${b.boxType} (${b.bookingType||'Match'})
+
+💳 *Payment Summary*
+Sub total : ${b.subTotal}
+Discount : ${b.discount||0}
+Total Amount : ${net}₹
+
+Paid so far : ${pays.reduce((a,p)=>a+Number(p.amount||0),0)}₹
+Due Amount : ${due}₹
+
+Booking No: #${b.bookingNumber}
+Thank you for your booking!
+*${s.groundName}*`;
+  return `
+  <div class="bg-gray-50 rounded-xl p-4 space-y-3">
+    <div class="grid grid-cols-2 gap-y-1 text-sm">
+      <span class="text-slate-500">Customer</span><span class="font-semibold text-right">${esc(b.name)}</span>
+      <span class="text-slate-500">Phone</span><span class="font-semibold text-right">${esc(b.phone)}</span>
+      <span class="text-slate-500">Date</span><span class="font-semibold text-right">${fmtDateLabel(b.date)}</span>
+      <span class="text-slate-500">Time</span><span class="font-semibold text-right">${to12h(b.startTime)} - ${to12h(b.endTime)}</span>
+      <span class="text-slate-500">Box</span><span class="font-semibold text-right">${esc(b.boxType)}</span>
+      <span class="text-slate-500">Type</span><span class="font-semibold text-right">${esc(b.bookingType||'Match')}</span>
+      <span class="text-slate-500">Incharge</span><span class="font-semibold text-right">${b.inchargeName? esc(b.inchargeName) : 'Unassigned'}</span>
+    </div>
+    <hr>
+    <div class="grid grid-cols-2 gap-y-1 text-sm">
+      <span class="text-slate-500">Sub Total</span><span class="text-right">${fmtMoney(b.subTotal)}</span>
+      <span class="text-slate-500">Discount</span><span class="text-right">- ${fmtMoney(b.discount||0)}</span>
+      <span class="text-slate-500">Incharge Cut</span><span class="text-right">- ${fmtMoney(b.inchargeCut||0)}</span>
+      <span class="font-bold">Net to Club</span><span class="text-right font-bold">${fmtMoney(net)}</span>
+      <span class="text-slate-500">Paid</span><span class="text-right text-emerald-600">${fmtMoney(pays.reduce((a,p)=>a+Number(p.amount||0),0))}</span>
+      <span class="font-bold">Due</span><span class="text-right font-bold ${due>0?'text-amber-600':'text-emerald-600'}">${fmtMoney(due)}</span>
+    </div>
+    ${pays.length ? `<div><p class="text-xs font-semibold text-slate-500 mb-1 mt-2">Payments collected</p>
+      ${pays.map(p=>`<div class="flex justify-between text-xs py-1 border-b">
+        <span>${p.method==='gpay'?'Gpay':'Cash'} · ${esc(p.collectedByName||'')} ${p.verified?'<span class="text-emerald-600">✓ verified</span>':''}</span>
+        <span class="font-semibold">${fmtMoney(p.amount)}</span></div>`).join('')}
+    </div>` : ''}
+    <div class="flex gap-2 pt-2">
+      <button id="btnCopyReceipt" data-text="${esc(text)}" class="flex-1 bg-slate-800 text-white text-sm font-semibold py-2 rounded-lg flex items-center justify-center gap-1"><i data-lucide="copy" class="w-4 h-4"></i> Copy for WhatsApp</button>
+    </div>
+  </div>
+  <div class="mt-4 space-y-2">
+    <div class="flex gap-2">
+      <button data-action="payment" data-booking-id="${b.id}" class="flex-1 bg-emerald-50 text-emerald-700 font-semibold py-2 rounded-lg text-sm flex items-center justify-center gap-1"><i data-lucide="indian-rupee" class="w-4 h-4"></i>Add Payment</button>
+      <button data-action="extend" data-booking-id="${b.id}" class="flex-1 bg-blue-50 text-blue-700 font-semibold py-2 rounded-lg text-sm flex items-center justify-center gap-1"><i data-lucide="clock" class="w-4 h-4"></i>Extend</button>
+    </div>
+    <div class="flex gap-2">
+      <button data-action="toggle-started" data-booking-id="${b.id}" data-current="${b.gameStarted?1:0}" class="flex-1 bg-purple-50 text-purple-700 font-semibold py-2 rounded-lg text-sm flex items-center justify-center gap-1"><i data-lucide="play" class="w-4 h-4"></i>${b.gameStarted?'Started ✓':'Mark Started'}</button>
+      <button data-action="cancel" data-booking-id="${b.id}" class="flex-1 bg-red-50 text-red-600 font-semibold py-2 rounded-lg text-sm flex items-center justify-center gap-1"><i data-lucide="x-circle" class="w-4 h-4"></i>Cancel</button>
+    </div>
+  </div>
+  ${state.session && state.session.role==='admin' ? `
+  <div class="mt-3 pt-3 border-t">
+    <label class="text-xs font-semibold text-slate-500">Ground Incharge (Admin can set/change)</label>
+    <div class="flex gap-2 mt-1">
+      <select id="assignInchargeSelect" class="flex-1 border rounded-lg px-2 py-2 text-sm">
+        <option value="">— Unassigned —</option>
+        ${state.users.filter(u=>u.role!=='treasurer' && u.role!=='pending' && u.active!==false).map(u=>`<option value="${u.id}" ${b.inchargeUid===u.id?'selected':''}>${esc(u.name)}</option>`).join('')}
+      </select>
+      <button data-action="assign-incharge" data-booking-id="${b.id}" class="bg-slate-800 text-white text-sm font-semibold px-3 rounded-lg">Save</button>
+    </div>
+  </div>
+  <button data-action="delete" data-booking-id="${b.id}" class="w-full mt-3 bg-red-600 text-white font-semibold py-2 rounded-lg text-sm flex items-center justify-center gap-1"><i data-lucide="trash-2" class="w-4 h-4"></i> Delete Booking Permanently</button>
+  ` : ''}
+  `;
+}
+
+// ---------- Settings view ----------
+function settingsView(){
+  const s = settingsOrDefault();
+  return `
+  <h2 class="font-bold text-lg mb-3">Settings</h2>
+  <form id="settingsForm" class="space-y-3">
+    <div><label class="text-xs font-semibold text-slate-500">Ground Name</label><input name="groundName" value="${esc(s.groundName)}" class="w-full border rounded-lg px-3 py-2 mt-1"></div>
+    <div><label class="text-xs font-semibold text-slate-500">Location</label><input name="location" value="${esc(s.location)}" class="w-full border rounded-lg px-3 py-2 mt-1"></div>
+    <div class="grid grid-cols-2 gap-2">
+      <div><label class="text-xs font-semibold text-slate-500">Rate / hr (₹)</label><input name="ratePerHour" type="number" value="${s.ratePerHour}" class="w-full border rounded-lg px-3 py-2 mt-1"></div>
+      <div><label class="text-xs font-semibold text-slate-500">Default Incharge Cut (₹)</label><input name="defaultInchargeCut" type="number" value="${s.defaultInchargeCut}" class="w-full border rounded-lg px-3 py-2 mt-1"></div>
+    </div>
+    <div class="grid grid-cols-2 gap-2">
+      <div><label class="text-xs font-semibold text-slate-500">Match Amount (₹)</label><input name="matchAmount" type="number" value="${s.matchAmount}" class="w-full border rounded-lg px-3 py-2 mt-1"></div>
+      <div><label class="text-xs font-semibold text-slate-500">Tournament Amount (₹)</label><input name="tournamentAmount" type="number" value="${s.tournamentAmount}" class="w-full border rounded-lg px-3 py-2 mt-1"></div>
+    </div>
+    <div><label class="text-xs font-semibold text-slate-500">Box Types (comma separated)</label><input name="boxTypes" value="${esc(s.boxTypes.join(', '))}" class="w-full border rounded-lg px-3 py-2 mt-1"></div>
+    <button class="w-full bg-emerald-600 text-white font-semibold py-2.5 rounded-lg mt-2">Save Settings</button>
+  </form>
+  <h3 class="font-semibold text-sm mt-5 mb-2">Time Slots</h3>
+  <div class="space-y-2" id="slotsList">
+    ${s.slots.map(sl=>`
+      <div class="flex gap-2 items-center bg-gray-50 rounded-lg p-2" data-slot-row="${sl.id}">
+        <input class="slotLabel border rounded px-2 py-1 text-xs w-20" value="${esc(sl.label)}">
+        <input type="time" class="slotStart border rounded px-2 py-1 text-xs" value="${sl.start}">
+        <input type="time" class="slotEnd border rounded px-2 py-1 text-xs" value="${sl.end}">
+        <button data-remove-slot="${sl.id}" class="ml-auto text-red-500"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
+      </div>`).join('')}
+  </div>
+  <div class="flex gap-2 mt-3">
+    <button id="btnAddSlot" class="flex-1 bg-gray-100 text-slate-700 font-semibold py-2 rounded-lg text-sm">+ Add Slot</button>
+    <button id="btnSaveSlots" class="flex-1 bg-slate-800 text-white font-semibold py-2 rounded-lg text-sm">Save Slots</button>
+  </div>`;
+}
+
+// ---------- Roles view ----------
+function rolesView(){
+  return `
+  <div class="flex items-center justify-between mb-3">
+    <h2 class="font-bold text-lg">Staff & Roles</h2>
+    <button id="btnNewUser" class="bg-emerald-600 text-white text-sm font-semibold px-3 py-1.5 rounded-lg flex items-center gap-1"><i data-lucide="user-plus" class="w-4 h-4"></i> Add</button>
+  </div>
+  <div class="space-y-2">
+    ${state.users.filter(u=>u.role!=='pending').map(u=>`
+      <div class="flex justify-between items-center border rounded-xl p-3">
+        <div>
+          <p class="font-semibold text-sm">${esc(u.name)} <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-gray-100 text-slate-600 capitalize ml-1">${esc(u.role)}</span></p>
+          <p class="text-xs text-slate-400">@${esc(u.username)} · ${u.active===false?'Disabled':'Active'}</p>
+        </div>
+        ${u.id!==state.session.uid ? `
+        <button data-toggle-user="${u.id}" data-active="${u.active===false?0:1}" class="text-xs font-semibold px-2 py-1 rounded-lg ${u.active===false?'bg-emerald-50 text-emerald-700':'bg-red-50 text-red-600'}">
+          ${u.active===false?'Enable':'Disable'}
+        </button>` : `<span class="text-xs text-slate-300">You</span>`}
+      </div>`).join('')}
+  </div>`;
+}
+
+// ---------- Earnings / Funds ----------
+function earningsView(){
+  const mine = state.bookings.filter(b=>b.inchargeUid===state.session.uid && b.status!=='cancelled');
+  const earned = mine.reduce((a,b)=>a+Number(b.inchargeCut||0),0);
+  return `
+  <h2 class="font-bold text-lg mb-3">My Earnings</h2>
+  <div class="grid grid-cols-2 gap-3 mb-4">${statCard('calendar-check','Bookings', mine.length)}${statCard('wallet','Total Earned', fmtMoney(earned))}</div>
+  <div class="space-y-2">
+    ${mine.sort((a,b)=>b.date.localeCompare(a.date)).map(b=>`
+      <div class="flex justify-between items-center border rounded-xl p-3">
+        <div><p class="font-semibold text-sm">#${b.bookingNumber} · ${esc(b.name)}</p><p class="text-xs text-slate-500">${fmtDateLabel(b.date)} · ${to12h(b.startTime)}</p></div>
+        <p class="font-bold text-emerald-700">${fmtMoney(b.inchargeCut||0)}</p>
+      </div>`).join('') || `<p class="text-sm text-slate-400 text-center py-6">No bookings yet.</p>`}
+  </div>`;
+}
+function fundsView(){
+  const unverified = state.payments.filter(p=>!p.verified);
+  const verified = state.payments.filter(p=>p.verified);
+  const sum = arr => arr.reduce((a,p)=>a+Number(p.amount||0),0);
+  return `
+  <h2 class="font-bold text-lg mb-3">Club Funds</h2>
+  <div class="grid grid-cols-2 gap-3 mb-4">${statCard('clock','Pending', fmtMoney(sum(unverified)), 'text-amber-600')}${statCard('check-circle','Verified', fmtMoney(sum(verified)), 'text-emerald-600')}</div>
+  <h3 class="font-semibold text-sm mb-2">Pending Collections</h3>
+  <div class="space-y-2">
+    ${unverified.length ? unverified.map(p=>{
+      const b = state.bookings.find(x=>x.id===p.bookingId);
+      return `<div class="flex justify-between items-center border rounded-xl p-3">
+        <div><p class="font-semibold text-sm">${b?('#'+b.bookingNumber+' · '+esc(b.name)):'—'}</p><p class="text-xs text-slate-500">${p.method==='gpay'?'Gpay':'Cash'} · collected by ${esc(p.collectedByName||'')}</p></div>
+        <div class="text-right"><p class="font-bold">${fmtMoney(p.amount)}</p><button data-verify-payment="${p.id}" class="text-xs bg-emerald-600 text-white font-semibold px-2 py-1 rounded-lg mt-1">Mark Collected</button></div>
+      </div>`;
+    }).join('') : `<p class="text-sm text-slate-400 text-center py-6">Nothing pending.</p>`}
+  </div>`;
+}
+
+// ---------- Event wiring ----------
+function openModal(id){ $('#'+id)?.classList.remove('hidden'); }
+function closeModal(id){ $('#'+id)?.classList.add('hidden'); }
+
+function wireGlobalEvents(){
+  $$('[data-nav]').forEach(b=> b.onclick = ()=> setRoute(b.dataset.nav));
+  $('#btnLogout') && ($('#btnLogout').onclick = logout);
+  $('#btnStaffLogin') && ($('#btnStaffLogin').onclick = ()=> openModal('loginModal'));
+  $('#btnToggleDemo') && ($('#btnToggleDemo').onclick = toggleDemoMode);
+  $('#btnClearDemo') && ($('#btnClearDemo').onclick = ()=>{ if(confirm('Clear all demo bookings and payments?')) demoClear(); });
+  $$('[data-close-modal]').forEach(b=> b.onclick = ()=> closeModal(b.dataset.closeModal));
+  $$('[data-date]').forEach(b=> b.onclick = ()=>{ state.selectedDate = b.dataset.date; render(); });
+
+  $('#loginForm') && ($('#loginForm').onsubmit = async e=>{ e.preventDefault(); const fd = new FormData(e.target); await doLogin(fd.get('username'), fd.get('password')); });
+  $('#setupForm') && ($('#setupForm').onsubmit = async e=>{ e.preventDefault(); const fd = new FormData(e.target); await createFirstAdmin(fd.get('name'), fd.get('username'), fd.get('password')); });
+
+  $('#btnNewBooking') && ($('#btnNewBooking').onclick = ()=> openModal('bookingModal'));
+
+  // booking type -> suggested sub total
+  const typeSel = $('#newBookingType'); const subTotalInput = $('#newBookingSubTotal');
+  typeSel && subTotalInput && (typeSel.onchange = ()=>{
+    const s = settingsOrDefault();
+    subTotalInput.value = typeSel.value==='Tournament' ? s.tournamentAmount : s.matchAmount;
+  });
+
+  // phone -> repeat customer lookup
+  const phoneInput = $('#newBookingPhone'); const nameInput = $('#newBookingName'); const hint = $('#customerHint');
+  let lookupTimer;
+  phoneInput && (phoneInput.oninput = ()=>{
+    clearTimeout(lookupTimer);
+    const norm = normalizePhone(phoneInput.value);
+    if(norm.length!==10){ hint?.classList.add('hidden'); return; }
+    lookupTimer = setTimeout(async ()=>{
+      try{
+        const snap = await db.collection('customers').doc(norm).get();
+        if(snap.exists){
+          const c = snap.data();
+          hint.textContent = '📋 Existing customer: '+c.name+' — tap to use this name';
+          hint.classList.remove('hidden');
+          hint.onclick = ()=>{ nameInput.value = c.name; };
+        } else { hint.classList.add('hidden'); }
+      }catch(e){ hint?.classList.add('hidden'); }
+    }, 450);
+  });
+
+  $('#newBookingForm') && ($('#newBookingForm').onsubmit = async e=>{
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const duration = Number(fd.get('duration'))||1;
+    const startTime = fd.get('startTime');
+    const endMins = minsOf(startTime) + duration*60;
+    const endTime = String(Math.floor(endMins/60)).padStart(2,'0') + ':' + String(endMins%60).padStart(2,'0');
+    const inchargeUidVal = fd.get('inchargeUid') || '';
+    const incharge = inchargeUidVal ? userById(inchargeUidVal) : null;
+    const phone = fd.get('phone');
+    const docBase = {
+      name: fd.get('name'), phone,
+      date: fd.get('date'), startTime, endTime, durationHours: duration,
+      boxType: fd.get('boxType'), bookingType: fd.get('bookingType')||'Match',
+      subTotal: Number(fd.get('subTotal'))||0, discount: Number(fd.get('discount'))||0,
+      inchargeCut: Number(fd.get('inchargeCut'))||0, inchargeUid: inchargeUidVal, inchargeName: incharge ? incharge.name : '',
+      status:'confirmed', gameStarted:false, createdAt: new Date().toISOString(), createdBy: state.session.uid,
+    };
+    const advance = Number(fd.get('advancePaid'))||0;
+
+    if(state.demoMode){
+      const bookingNumber = state.demoSeed++;
+      const bdoc = { id:'demo_'+uid(), bookingNumber, ...docBase };
+      state.demoBookings.unshift(bdoc);
+      if(advance>0){
+        state.demoPayments.unshift({ id:'demo_'+uid(), bookingId:bdoc.id, amount:advance, method:'cash', collectedByUid:state.session.uid, collectedByName:state.session.name, collectedAt:new Date().toISOString(), verified:false });
+      }
+      demoSave();
+      closeModal('bookingModal'); toast('Demo booking #'+bookingNumber+' created', 'success'); render();
+      return;
+    }
+
+    const bookingNumber = await nextBookingNumber();
+    const ref = await db.collection('bookings').add({ bookingNumber, ...docBase });
+    if(advance>0){
+      await db.collection('payments').add({ bookingId: ref.id, amount: advance, method:'cash', collectedByUid: state.session.uid, collectedByName: state.session.name, collectedAt: new Date().toISOString(), verified:false });
+    }
+    const norm = normalizePhone(phone);
+    if(norm.length===10){
+      db.collection('customers').doc(norm).set({ name: fd.get('name'), phone: norm, updatedAt: new Date().toISOString() }, {merge:true}).catch(()=>{});
+    }
+    closeModal('bookingModal');
+    toast('Booking #'+bookingNumber+' created', 'success');
+  });
+
+  $$('[data-slot-click]').forEach(el=> el.onclick = ()=>{ const bid = el.dataset.bookingId; if(bid) openBookingDetail(bid); else openModal('bookingModal'); });
+  $$('[data-open-booking]').forEach(el=> el.onclick = ()=> openBookingDetail(el.dataset.openBooking));
+
+  $('#settingsForm') && ($('#settingsForm').onsubmit = async e=>{
+    e.preventDefault(); const fd = new FormData(e.target);
+    await db.doc('settings/config').update({
+      groundName: fd.get('groundName'), location: fd.get('location'),
+      ratePerHour: Number(fd.get('ratePerHour'))||0, defaultInchargeCut: Number(fd.get('defaultInchargeCut'))||0,
+      matchAmount: Number(fd.get('matchAmount'))||0, tournamentAmount: Number(fd.get('tournamentAmount'))||0,
+      boxTypes: fd.get('boxTypes').split(',').map(x=>x.trim()).filter(Boolean),
+    });
+    toast('Settings saved', 'success');
+  });
+  $('#btnAddSlot') && ($('#btnAddSlot').onclick = async ()=>{ const s = settingsOrDefault(); await db.doc('settings/config').update({slots:[...s.slots, {id:'s'+uid(), label:'New', start:'09:00', end:'10:00'}]}); });
+  $('#btnSaveSlots') && ($('#btnSaveSlots').onclick = async ()=>{
+    const slots = $$('[data-slot-row]').map(r=>({ id:r.dataset.slotRow, label:r.querySelector('.slotLabel').value, start:r.querySelector('.slotStart').value, end:r.querySelector('.slotEnd').value }));
+    await db.doc('settings/config').update({slots}); toast('Slots saved', 'success');
+  });
+  $$('[data-remove-slot]').forEach(b=> b.onclick = async ()=>{ const s = settingsOrDefault(); await db.doc('settings/config').update({slots: s.slots.filter(sl=>sl.id!==b.dataset.removeSlot)}); });
+
+  $('#btnNewUser') && ($('#btnNewUser').onclick = ()=> openModal('userModal'));
+  $('#userForm') && ($('#userForm').onsubmit = async e=>{
+    e.preventDefault(); const fd = new FormData(e.target);
+    await createStaffUser(fd.get('name'), fd.get('username'), fd.get('password'), fd.get('role'));
+    closeModal('userModal');
+  });
+  $$('[data-toggle-user]').forEach(b=> b.onclick = async ()=>{ const active = b.dataset.active === '1'; await db.doc('users/'+b.dataset.toggleUser).update({active: !active}); });
+
+  $$('[data-verify-payment]').forEach(b=> b.onclick = async ()=>{ await db.doc('payments/'+b.dataset.verifyPayment).update({verified:true, verifiedBy: state.session.uid, verifiedAt: new Date().toISOString()}); toast('Marked collected', 'success'); });
+
+  $('#btnExportCsv') && ($('#btnExportCsv').onclick = ()=>{
+    const rows = [['Booking#','Name','Phone','Date','Start','End','Box','Type','SubTotal','Discount','InchargeCut','NetToClub','Paid','Due','Incharge','Status','GameStarted']];
+    getBookings().forEach(b=>{
+      const paid = paymentsFor(b.id).reduce((a,p)=>a+Number(p.amount||0),0);
+      rows.push([b.bookingNumber,b.name,b.phone,b.date,b.startTime,b.endTime,b.boxType,b.bookingType||'Match',b.subTotal,b.discount||0,b.inchargeCut||0,netToClub(b),paid,dueFor(b),b.inchargeName||'',b.status,b.gameStarted?'Yes':'No']);
+    });
+    const csv = rows.map(r=>r.map(c=>`"${String(c).replace(/"/g,'""')}"`).join(',')).join('\n');
+    downloadFile('marshal-bookings.csv', csv);
+    toast('CSV downloaded', 'success');
+  });
+
+  $('#btnCopyReceipt') && ($('#btnCopyReceipt').onclick = async (e)=>{ try{ await navigator.clipboard.writeText(e.currentTarget.dataset.text); toast('Copied!', 'success'); }catch(err){ toast('Could not copy', 'error'); } });
+
+  $$('[data-action="payment"]').forEach(b=> b.onclick = ()=>{ $('#paymentForm [name=bookingId]').value = b.dataset.bookingId; closeModal('receiptModal'); openModal('paymentModal'); });
+  $('#paymentForm') && ($('#paymentForm').onsubmit = async e=>{
+    e.preventDefault(); const fd = new FormData(e.target);
+    const bookingId = fd.get('bookingId'); const amount = Number(fd.get('amount'))||0; const method = fd.get('method');
+    if(state.demoMode){
+      state.demoPayments.unshift({ id:'demo_'+uid(), bookingId, amount, method, collectedByUid:state.session.uid, collectedByName:state.session.name, collectedAt:new Date().toISOString(), verified:false });
+      demoSave();
+    } else {
+      await db.collection('payments').add({ bookingId, amount, method, collectedByUid: state.session.uid, collectedByName: state.session.name, collectedAt: new Date().toISOString(), verified:false });
+    }
+    closeModal('paymentModal'); toast('Payment recorded', 'success'); openBookingDetail(bookingId);
+  });
+
+  $$('[data-action="extend"]').forEach(b=> b.onclick = ()=>{ $('#extendForm [name=bookingId]').value = b.dataset.bookingId; closeModal('receiptModal'); openModal('extendModal'); });
+  $('#extendForm') && ($('#extendForm').onsubmit = async e=>{
+    e.preventDefault(); const fd = new FormData(e.target); const bid = fd.get('bookingId');
+    const b = getBookings().find(x=>x.id===bid); if(!b) return;
+    const extraHours = Number(fd.get('extraHours'))||0;
+    const endMins = minsOf(b.endTime) + extraHours*60;
+    const endTime = String(Math.floor(endMins/60)).padStart(2,'0') + ':' + String(endMins%60).padStart(2,'0');
+    const patch = { endTime, durationHours: Number(b.durationHours)+extraHours, subTotal: Number(b.subTotal) + (Number(fd.get('extraAmount'))||0) };
+    if(state.demoMode){ Object.assign(b, patch); demoSave(); }
+    else { await db.doc('bookings/'+bid).update(patch); }
+    closeModal('extendModal'); toast('Booking extended', 'success'); openBookingDetail(bid);
+  });
+
+  $$('[data-action="toggle-started"]').forEach(b=> b.onclick = async ()=>{
+    const cur = b.dataset.current === '1'; const bid = b.dataset.bookingId;
+    const patch = {gameStarted: !cur, status: !cur ? 'started' : 'confirmed'};
+    if(state.demoMode){ const bk = getBookings().find(x=>x.id===bid); if(bk) Object.assign(bk, patch); demoSave(); }
+    else { await db.doc('bookings/'+bid).update(patch); }
+    openBookingDetail(bid);
+  });
+  $$('[data-action="cancel"]').forEach(b=> b.onclick = async ()=>{
+    const bid = b.dataset.bookingId;
+    if(state.demoMode){ const bk = getBookings().find(x=>x.id===bid); if(bk) bk.status='cancelled'; demoSave(); }
+    else { await db.doc('bookings/'+bid).update({status:'cancelled'}); }
+    closeModal('receiptModal'); toast('Booking cancelled', 'success');
+  });
+  $$('[data-action="assign-incharge"]').forEach(b=> b.onclick = async ()=>{
+    const sel = $('#assignInchargeSelect'); const uidVal = sel.value; const u = uidVal ? userById(uidVal) : null;
+    const patch = { inchargeUid: uidVal, inchargeName: u ? u.name : '' };
+    const bid = b.dataset.bookingId;
+    if(state.demoMode){ const bk = getBookings().find(x=>x.id===bid); if(bk) Object.assign(bk, patch); demoSave(); }
+    else { await db.doc('bookings/'+bid).update(patch); }
+    toast('Incharge updated', 'success'); openBookingDetail(bid);
+  });
+  $$('[data-action="delete"]').forEach(b=> b.onclick = async ()=>{
+    if(!confirm('Delete this booking permanently? This cannot be undone.')) return;
+    const bid = b.dataset.bookingId;
+    if(state.demoMode){
+      state.demoBookings = state.demoBookings.filter(x=>x.id!==bid);
+      state.demoPayments = state.demoPayments.filter(x=>x.bookingId!==bid);
+      demoSave();
+    } else {
+      const pays = paymentsFor(bid);
+      await Promise.all(pays.map(p=>db.doc('payments/'+p.id).delete()));
+      await db.doc('bookings/'+bid).delete();
+    }
+    closeModal('receiptModal'); toast('Booking deleted', 'success');
+  });
+}
+function openBookingDetail(bid){
+  const b = getBookings().find(x=>x.id===bid); if(!b) return;
+  $('#rcptBookingNo').textContent = b.bookingNumber;
+  $('#receiptBody').innerHTML = renderReceiptBody(b);
+  try{ lucide.createIcons(); }catch(e){}
+  wireGlobalEvents();
+  openModal('receiptModal');
+}
+
+// ---------- Boot ----------
+const r0 = location.hash.replace('#','');
+if(r0) state.route = r0;
+try{ state.demoMode = localStorage.getItem('mu_demo_mode')==='1'; if(state.demoMode) demoLoad(); }catch(e){}
+startDataSubscriptions();
+fbAuth.onAuthStateChanged(async (fbUser)=>{
+  if(!fbUser){ state.session = null; render(); return; }
+  try{
+    const snap = await db.collection('users').doc(fbUser.uid).get();
+    if(snap.exists && snap.data().role !== 'pending'){
+      const d = snap.data();
+      if(d.active===false){ toast('This account has been disabled', 'error'); await fbAuth.signOut(); return; }
+      state.session = { uid: fbUser.uid, username: d.username, name: d.name, role: d.role };
+      startPrivateSubscriptions();
+    } else {
+      state.session = null;
+    }
+  }catch(e){ state.session = null; }
+  render();
+});
+render();
+</script>
+</body>
+</html>
