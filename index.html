@@ -248,7 +248,7 @@ async function doLogin(username, password){
     await fbAuth.signInWithEmailAndPassword(toEmail(username), password);
     return true;
   }catch(e){
-    toast('Login failed — check username and password', 'error');
+    toast('Login failed: '+(e.code||e.message||'unknown error'), 'error');
     return false;
   }
 }
