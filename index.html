@@ -246,6 +246,39 @@ function dueFor(b){
   return netToClub(b) - paid;
 }
 function userById(uid){ return state.users.find(x=>x.id===uid); }
+function canManagePayment(p){
+  if(!state.session) return false;
+  if(state.session.role==='admin' || state.session.role==='treasurer') return true;
+  if(state.session.role==='incharge' && p.collectedByUid===state.session.uid && !p.verified) return true;
+  return false;
+}
+function fundsSummaryText(){
+  const unverified = state.payments.filter(p=>!p.verified);
+  const verified = state.payments.filter(p=>p.verified);
+  const sum = arr => arr.reduce((a,p)=>a+Number(p.amount||0),0);
+  const byCollector = {};
+  state.payments.forEach(p=>{
+    const key = p.collectedByUid || 'unknown';
+    byCollector[key] = byCollector[key] || {name: p.collectedByName||'Unknown', holding:0, handedOver:0};
+    if(p.verified) byCollector[key].handedOver += Number(p.amount||0);
+    else byCollector[key].holding += Number(p.amount||0);
+  });
+  const s = settingsOrDefault();
+  let lines = [];
+  lines.push('💰 *Club Funds Summary*');
+  lines.push('━━━━━━━━━━━━━━━');
+  lines.push('Pending (in staff hands): ₹'+sum(unverified));
+  lines.push('Treasurer Wallet (handed over): ₹'+sum(verified));
+  lines.push('');
+  lines.push('*Per Staff:*');
+  Object.values(byCollector).forEach(c=>{
+    lines.push(c.name+' — Holding: ₹'+c.holding+' · Handed over: ₹'+c.handedOver);
+  });
+  lines.push('');
+  lines.push('Generated '+new Date().toLocaleString('en-IN'));
+  lines.push('*'+s.groundName+'*');
+  return lines.join('\n');
+}
 
 // ---------- Auth ----------
 async function doLogin(username, password, opts={}){
