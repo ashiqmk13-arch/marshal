@@ -635,13 +635,14 @@ function bookingModal(){
 function paymentModal(){
   return `<div id="paymentModal" class="hidden fixed inset-0 z-50 modal-backdrop flex items-end sm:items-center justify-center">
     <div class="bg-white w-full max-w-md rounded-t-2xl sm:rounded-2xl p-5">
-      <div class="flex justify-between items-center mb-3"><h3 class="font-bold text-lg">Add Payment</h3><button data-close-modal="paymentModal"><i data-lucide="x" class="w-5 h-5"></i></button></div>
+      <div class="flex justify-between items-center mb-3"><h3 class="font-bold text-lg" id="paymentModalTitle">Add Payment</h3><button data-close-modal="paymentModal"><i data-lucide="x" class="w-5 h-5"></i></button></div>
       <form id="paymentForm" class="space-y-3">
         <input type="hidden" name="bookingId">
+        <input type="hidden" name="paymentId">
         <div><label class="text-xs font-semibold text-slate-500">Amount (₹)</label><input name="amount" type="number" required class="w-full border rounded-lg px-3 py-2 mt-1"></div>
         <div><label class="text-xs font-semibold text-slate-500">Method</label>
           <select name="method" class="w-full border rounded-lg px-3 py-2 mt-1"><option value="gpay">Gpay</option><option value="cash">In Hand / Cash</option></select></div>
-        <p class="text-xs text-slate-400">Collected by: <strong>${state.session?esc(state.session.name):''}</strong></p>
+        <p class="text-xs text-slate-400" id="paymentCollectedByLine">Collected by: <strong>${state.session?esc(state.session.name):''}</strong></p>
         <button class="w-full bg-emerald-600 text-white font-semibold py-2.5 rounded-lg mt-2">Save Payment</button>
       </form>
     </div>
@@ -742,9 +743,16 @@ Thank you for your booking!
       <span class="font-bold">Due</span><span class="text-right font-bold ${due>0?'text-amber-600':'text-emerald-600'}">${fmtMoney(due)}</span>
     </div>
     ${pays.length ? `<div><p class="text-xs font-semibold text-slate-500 mb-1 mt-2">Payments collected</p>
-      ${pays.map(p=>`<div class="flex justify-between text-xs py-1 border-b">
-        <span>${p.method==='gpay'?'Gpay':'Cash'} · ${esc(p.collectedByName||'')} ${p.verified?'<span class="text-emerald-600">✓ verified</span>':''}</span>
-        <span class="font-semibold">${fmtMoney(p.amount)}</span></div>`).join('')}
+      ${pays.map(p=>`<div class="flex justify-between items-center text-xs py-1 border-b">
+        <span>${p.method==='gpay'?'Gpay':'Cash'} · ${esc(p.collectedByName||'')} ${p.verified?'<span class="text-emerald-600">✓ verified</span>':''}${p.editedAt?' <span class="text-slate-400">(edited)</span>':''}</span>
+        <span class="flex items-center gap-2">
+          <span class="font-semibold">${fmtMoney(p.amount)}</span>
+          ${state.session && state.session.role==='admin' ? `
+            <button data-edit-payment="${p.id}" data-booking-id="${b.id}" data-amount="${p.amount}" data-method="${p.method}" data-collected-by="${esc(p.collectedByName||'')}" class="text-blue-500" title="Edit payment"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button>
+            <button data-delete-payment="${p.id}" data-booking-id="${b.id}" class="text-red-500" title="Delete payment"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
+          ` : ''}
+        </span>
+      </div>`).join('')}
     </div>` : ''}
     <div class="flex gap-2 pt-2">
       <button id="btnCopyReceipt" data-text="${esc(text)}" class="flex-1 bg-slate-800 text-white text-sm font-semibold py-2 rounded-lg flex items-center justify-center gap-1"><i data-lucide="copy" class="w-4 h-4"></i> Copy for WhatsApp</button>
@@ -1064,10 +1072,45 @@ function wireGlobalEvents(){
 
   $('#btnCopyReceipt') && ($('#btnCopyReceipt').onclick = async (e)=>{ try{ await navigator.clipboard.writeText(e.currentTarget.dataset.text); toast('Copied!', 'success'); }catch(err){ toast('Could not copy', 'error'); } });
 
-  $$('[data-action="payment"]').forEach(b=> b.onclick = ()=>{ $('#paymentForm [name=bookingId]').value = b.dataset.bookingId; closeModal('receiptModal'); openModal('paymentModal'); });
+  $$('[data-action="payment"]').forEach(b=> b.onclick = ()=>{
+    $('#paymentForm').reset();
+    $('#paymentForm [name=bookingId]').value = b.dataset.bookingId;
+    $('#paymentForm [name=paymentId]').value = '';
+    const t = $('#paymentModalTitle'); if(t) t.textContent = 'Add Payment';
+    const line = $('#paymentCollectedByLine'); if(line) line.innerHTML = 'Collected by: <strong>'+esc(state.session.name)+'</strong>';
+    closeModal('receiptModal'); openModal('paymentModal');
+  });
+  $$('[data-edit-payment]').forEach(b=> b.onclick = ()=>{
+    $('#paymentForm [name=bookingId]').value = b.dataset.bookingId;
+    $('#paymentForm [name=paymentId]').value = b.dataset.editPayment;
+    $('#paymentForm [name=amount]').value = b.dataset.amount;
+    $('#paymentForm [name=method]').value = b.dataset.method;
+    const t = $('#paymentModalTitle'); if(t) t.textContent = 'Edit Payment';
+    const line = $('#paymentCollectedByLine'); if(line) line.innerHTML = 'Originally collected by: <strong>'+esc(b.dataset.collectedBy||'—')+'</strong><br>Saving will mark this payment unverified again.';
+    closeModal('receiptModal'); openModal('paymentModal');
+  });
+  $$('[data-delete-payment]').forEach(b=> b.onclick = async ()=>{
+    if(!confirm('Delete this payment entry? This cannot be undone.')) return;
+    const pid = b.dataset.deletePayment; const bid = b.dataset.bookingId;
+    if(state.demoMode){ state.demoPayments = state.demoPayments.filter(x=>x.id!==pid); demoSave(); }
+    else { await db.doc('payments/'+pid).delete(); }
+    toast('Payment deleted', 'success'); openBookingDetail(bid);
+  });
   $('#paymentForm') && ($('#paymentForm').onsubmit = async e=>{
     e.preventDefault(); const fd = new FormData(e.target);
     const bookingId = fd.get('bookingId'); const amount = Number(fd.get('amount'))||0; const method = fd.get('method');
+    const paymentId = fd.get('paymentId');
+    if(paymentId){
+      if(state.demoMode){
+        const p = state.demoPayments.find(x=>x.id===paymentId);
+        if(p) Object.assign(p, {amount, method, verified:false, editedAt:new Date().toISOString(), editedBy:state.session.uid});
+        demoSave();
+      } else {
+        await db.doc('payments/'+paymentId).update({ amount, method, verified:false, editedAt: new Date().toISOString(), editedBy: state.session.uid });
+      }
+      closeModal('paymentModal'); toast('Payment updated', 'success'); openBookingDetail(bookingId);
+      return;
+    }
     if(state.demoMode){
       state.demoPayments.unshift({ id:'demo_'+uid(), bookingId, amount, method, collectedByUid:state.session.uid, collectedByName:state.session.name, collectedAt:new Date().toISOString(), verified:false });
       demoSave();
